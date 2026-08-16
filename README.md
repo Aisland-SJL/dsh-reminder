@@ -1,70 +1,81 @@
-# dsh-reminder
+# dsh-reminder 🔔
 
-DeepSeek Harness 跨窗口提醒插件（Codex/WorkBuddy 风格）：当你在**其他窗口**工作时，任务**需要你许可**或任务**完成**时，在屏幕右下角弹出桌面通知；点击通知回到 DSH 界面并打开对应会话，3-5 秒自动消失。**任何窗口状态下都弹**（用户定稿：前台也弹，作为完成确认信号）。
+> **DSH 跨窗口提醒插件** · Cross-window reminder plugin for **DeepSeek Harness** — Codex / WorkBuddy style.
 
-> 本仓库是**开源主体**（npm 包根）。host 侧注册设置与自有设置远程通道，客户端订阅 DSH 会话流并弹系统通知。**自带轻柔双音提示音，无系统默认音。**
+你在别的窗口忙时，任务**完成**或**需要许可**，它就在屏幕右下角轻轻叫你一声。
+Work in any window — it taps you on the shoulder when a task **finishes** or **waits for your approval**.
 
-## 功能
+<img src="assets/toast-preview.svg" alt="dsh-reminder 通知预览" width="720">
 
-| 通知 | 触发 | 内容与行为 |
+---
+
+## ✨ 功能 / Features
+
+| | 功能 Feature | 说明 Description |
 |---|---|---|
-| 🟢 任务完成 | 会话出现新的 turn/end 且无错误（后台会话另有 completed 边沿兜底） | 标题「任务完成」+ 正文「会话名 · 耗时 Xm Ys」+ 绿色对勾图标；3-5s 自动消失 |
-| 🟡 等待你的许可 | 会话列表 pendingInteraction='approval'（源自 approval/requested） | 标题「等待你的许可」+ 工具名 + 琥珀感叹号图标；3-5s 自动消失 |
+| 🟢 | 任务完成提醒 / Completion | 每个回合结束弹出「任务完成」——会话名 · 耗时 + 绿色对勾图标 / Every turn end pops "Task completed" with session · duration + green check icon |
+| 🟡 | 审批提醒 / Approval | 出现等待许可的操作时弹出「等待你的许可」+ 工具名 + 琥珀感叹图标 / Pops "Waiting for your approval" with the tool name + amber alert icon |
+| 🎯 | 任何窗口都弹 / Any window | 切到其他应用也照样弹，不用守着页面 / Pops even while you work in other apps |
+| 🖱️ | 点击回 DSH / Click to return | 点通知直接回到 DSH 界面并打开对应会话 / Clicking focuses DSH and opens the session |
+| ⏱️ | 3-5 秒自动消失 / Auto-dismiss | 不打扰，稍纵即逝 / Unobtrusive, gone in 3-5s (adjustable) |
+| 🎵 | 轻柔双音 / Soft chime | D4→A4 双音符提示音，不吓人 / A gentle two-note chime, nothing startling |
+| 🔁 | 智能去重 / Deduped | 同一任务 / 同一审批只弹一次 / Never pops twice for the same event |
+| 🛡️ | 只提醒不代劳 / Reminds, never acts | 绝不替用户审批 / Never approves on your behalf |
 
-- **点击跳转**：点通知聚焦浏览器并打开对应会话（审批场景直接看到审批框）
-- **提示音**：D4→A4 双音 + 低八度垫音（Web Audio 合成，首次点击解锁；未解锁静默）
-- **去重**：同一 (会话, 回合) / 同一审批 id 只弹一次
-- **设置页**（DSH 设置 →「提醒」）：桌面通知权限（一键开启并测试）/ 审批开关 / 完成开关 / 停留时长 3-5s / 失败提醒（预留）
-- 不替用户审批、不改 DSH 核心行为（只读事件流）
+---
 
-## 当前状态
+## 🤔 为什么需要 / Why
 
-- [x] M0：项目骨架 + PRD（v0.1.0 文档版）
-- [x] M1：host 插件（settings 注册 + Typert Remote + 包清单 + 构建）
-- [x] M2：客户端（跨窗口通知 + 事件检测 + 前台克制 + 图标/音效 + 设置页）
-- [x] M3：构建产物 + 安装（profile 注册，经用户授权）
-- [ ] M4：本机验收（AC1~AC8 实测留痕）+ 发布准备（弹窗已实测出现，其余收尾中）
+- 😴 **审批没人叫**：Agent 卡在等许可，你却不知道 → 现在有琥珀色提醒 / The agent waits for approval while you are away — now it tells you
+- 👀 **完成没人说**：任务跑完无提示，只能来回切窗口 → 现在有绿色提醒 / No completion signal before — now a green popup tells you
 
-## 架构
+---
 
-| 半边 | 职责 | 关键依赖 |
+## 🚀 快速开始 / Quick start
+
+1. **安装**：`dsh plugin --profile web add <dsh-reminder>`（或发布后 `npm i dsh-reminder`），把 `dsh-reminder` 加进 profile 的 bundle 组合，重启 DSH web / install and register the plugin, restart the DSH web process
+2. **开权限**：设置 → 提醒 → 点「开启并测试通知」→ 浏览器弹窗选允许，立即收到一条测试通知 / Settings → Reminders → "Enable & test notifications" → Allow
+3. **坐等提醒**：切到别的窗口干活，任务完成或需要许可时右下角见 / Switch away and work — the popups come to you
+
+---
+
+## ⚙️ 设置 / Settings
+
+| 设置项 Setting | 默认 Default | 说明 Description |
 |---|---|---|
-| host（src/） | 注册 reminder 设置命名空间 + Typert Remote（reminder/getSettings·updateSettings，zod 严格 codec + 清单）；不做事件中转 | @deepseek-ai/dsh-settings / dsh-typert-protocol / dsh-typert-registry |
-| client（src/client/） | 自有 Remote 读/写设置（插件命名空间不在 Web 设置 API 白名单内）；订阅 ctx.sessions.list 与当前会话 conversation 快照做事件检测；前台克制 + Notification 弹窗 + Web Audio 音效；settings.section 设置页 | dsh-client-runtime / dsh-client-ui-slots / dsh-client-locale |
+| 桌面通知权限 Permission | 未授权 | 一键授权 + 测试通知 / One-click grant + test popup |
+| 审批提醒 Approval reminders | 开 On | 关闭后不弹审批通知 |
+| 完成提醒 Completion reminders | 开 On | 关闭后不弹完成通知 |
+| 通知停留时长 Duration | 3-5s | 自动消失秒数 |
+| 失败/取消提醒 Failure alerts | 关（预留） | v0.3 规划 |
 
-### 事件驱动模型（客户端 SDK 面）
+---
 
-| DSH 信号 | 通知行为 |
-|---|---|
-| conversation 快照新 turn/end（无 agent error） | 「任务完成」通知（含 turnTimings 耗时） |
-| 会话列表 completed 边沿（后台会话） | 「任务完成」通知（无耗时） |
-| 会话列表 pendingInteraction='approval' + conversation pending 明细 | 「等待你的许可」通知（含工具名） |
+## 🏗️ 架构 / Architecture
 
-## 目录
+DSH 插件 = **host Cordis 插件 + Web 客户端**同包分发 / one package, host + client:
 
-| 目录 | 内容 |
-|---|---|
-| docs/ | PRD（v0.2 跨窗口通知版） |
-| src/ | host 插件源码（Cordis：settings + Remote + typert 清单 + wire 契约） |
-| src/client/ | 客户端（事件检测、通知封装、音效、设置页、locales、样式） |
-| tests/unit/ | 测试（node:test：检测判定 10 例 + 冒烟 2 例 + 通知接线 4 例） |
-| 根目录 | package.json / dsh.plugin.json / cordis.patch.yml / build.mjs（产物 lib/、lib-testing/ 不提交） |
+- **host**：注册 reminder 设置命名空间 + 自有 Typert Remote（reminder/getSettings·updateSettings）——插件命名空间不在 Web 设置 API 白名单内，故走自建通道 / registers the settings namespace plus its own Typert Remote, because plugin namespaces sit outside the web settings allowlist
+- **client**：订阅会话列表与当前会话快照（turn/end、approval/requested 经 mux 流直达浏览器），Notification API 弹窗 + Web Audio 双音 / subscribes to session snapshots, pops via the Notification API with a Web Audio chime
+- **只读**：绝不修改 DSH 核心行为 / strictly read-only
 
-## 开发
+---
 
-    pnpm install        # 提供 esbuild/typescript/@types 与 @deepseek-ai/* 类型
-    pnpm run typecheck  # tsc --noEmit
-    pnpm test           # node tests/unit/*.test.cjs（检测判定/冒烟/通知接线）
-    pnpm run build      # esbuild 三段构建 + tsc 声明产物
+## 🔧 开发 / Development
 
-- 构建产物：lib/index.js（host ESM）、lib/client.js（客户端单文件 CJS，window.__ModuleLoader__.load 工厂握手）、lib/types/（.d.ts）、lib-testing/（测试用，不入 npm 包）
-- 离线约束：本机开发不引入新依赖；@deepseek-ai/* 类型与本机 esbuild/typescript 由工作区 03_local/codes 提供（junction + 本地副本，不进入 git）
-- 已知约束：Chrome 页面通知不允许 actions 按钮（ServiceWorker 持久通知才支持）；Web Audio 需用户手势解锁
+```bash
+pnpm install
+pnpm run typecheck   # tsc --noEmit
+pnpm test            # node tests/unit/*.test.cjs  (16 tests)
+pnpm run build       # esbuild: host ESM + client CJS (ModuleLoader handshake) + tsc d.ts
+```
 
-## 安装
+## ⚠️ 已知约束 / Known limits
 
-见工作区 03_local/codes/install.ps1（M3；写入本机 ~/.dsh/profiles/web/，需用户单独授权，安装后重启 DSH web 进程并刷新页面；客户端包改动热生效，无需重启）。
+- Chrome 页面通知**不支持按钮**（actions 仅 ServiceWorker 持久通知可用）——关闭方式：自动消失 / 悬停系统 × / Chrome page notifications reject `actions` — dismiss via auto-close or the hover ✕
+- 通知权限必须**用户手势**申请（浏览器安全规定）——设置页按钮一键完成 / Permission must be requested from a user gesture (browser policy) — the settings button does it in one click
+- 提示音需首次点击解锁（Web Audio 自动播放策略）/ The chime unlocks on the first click (autoplay policy)
 
-## 版本
+## 📄 License
 
-见 [CHANGELOG.md](CHANGELOG.md)。版本以 git tag 标记，工作区始终为最新版。
+[MIT](LICENSE)
