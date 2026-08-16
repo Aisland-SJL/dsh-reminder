@@ -36,7 +36,7 @@
     "README.md",
     "LICENSE",
     "assets",
-    "README.en.md"
+    "README.zh.md"
   ],
   "scripts": {
     "build": "node build.mjs",
