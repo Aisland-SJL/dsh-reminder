@@ -25,6 +25,7 @@ import { ReminderSection, type ReminderSectionInjected } from './SettingsSection
 import { REMINDER_REMOTE } from './remote.ts'
 import {
   diffCompletedFlags,
+  diffRunningIdle,
   diffStagedConversation,
   formatDuration,
   type PendingApprovalView,
@@ -44,6 +45,9 @@ export const inject = ['sessions', 'connection', 'remote', 'slots', 'locale']
 
 /** Placeholder approval id for the list-status-only fallback (no conversation wait visible yet). */
 const FALLBACK_APPROVAL_ID = ''
+
+/** 后台会话兜底通道的去重时间窗：同刻双通道触发只弹一次，新周期可再弹。 */
+const FLAG_DEDUPE_WINDOW_MS = 8000
 
 const asSessionId = (value: string): SessionId => value as unknown as SessionId
 
@@ -213,11 +217,13 @@ export function apply(ctx: ClientContext): void {
       turnEnds: [...conv.turnEnds.keys()].sort((a, b) => a - b),
       turnTimings: conv.turnTimings,
       pendingApprovals,
+      openState: String(conv.openState ?? 'open'),
     }
   }
 
   // ---- popup emitters ------------------------------------------------------
   const notifiedCompletions = new Set<string>()
+  const lastFlagFire = new Map<string, number>()
   const seenApprovals = new Set<string>()
 
   const notifyCompletion = (sessionId: string, displayTitle: string, turn: number | undefined, durationMs: number | undefined): void => {
@@ -225,9 +231,20 @@ export function apply(ctx: ClientContext): void {
       record('completion skipped: completionEnabled=false')
       return
     }
-    const key = turn === undefined ? sessionId + '#flag' : sessionId + '#turn' + String(turn)
-    if (notifiedCompletions.has(key)) return
-    notifiedCompletions.add(key)
+    let key: string
+    if (turn !== undefined) {
+      // 当前会话：按 (会话, 回合) 永久去重
+      key = sessionId + '#turn' + String(turn)
+      if (notifiedCompletions.has(key)) return
+      notifiedCompletions.add(key)
+    } else {
+      // 后台会话兜底：时间窗去重（双通道同刻触发只弹一次；新周期可再弹）
+      const now = Date.now()
+      const last = lastFlagFire.get(sessionId) ?? 0
+      if (now - last < FLAG_DEDUPE_WINDOW_MS) return
+      lastFlagFire.set(sessionId, now)
+      key = sessionId + '#flag:' + String(now)
+    }
     const body = durationMs === undefined ? displayTitle : displayTitle + ' · ' + formatDuration(durationMs)
     const shown = popupNotify('任务完成', {
       tag: key,
@@ -261,6 +278,7 @@ export function apply(ctx: ClientContext): void {
 
   // ---- staged (current) conversation tracking ------------------------------
   let prevCompletedFlags: Map<string, boolean> | undefined
+  let prevRunningFlags: Map<string, boolean> | undefined
   let prevStaged: StagedConversationView | undefined
   let stagedSessionId: string | undefined
   let stagedDispose: (() => void) | undefined
@@ -279,10 +297,19 @@ export function apply(ctx: ClientContext): void {
     const session = binding?.session
     if (session === undefined) return
     stagedSessionId = sessionId
+    // 切回会话时窗口异步重建：openState='loading' 期间到达的历史回合只进基线，
+    // 不弹通知（否则会把离开期间的旧回合当成新完成补弹）。
+    let baselinePending = true
     prevStaged = stagedView(sessionId)
+    if (prevStaged !== undefined && prevStaged.openState !== 'loading') baselinePending = false
     stagedDispose = session.subscribe(() => {
       const view = stagedView(sessionId)
       if (view === undefined) return
+      if (baselinePending) {
+        prevStaged = view
+        if (view.openState !== 'loading') baselinePending = false
+        return
+      }
       const diff = diffStagedConversation(prevStaged, view)
       prevStaged = view
       const hit = diff.completedTurn
@@ -302,10 +329,13 @@ export function apply(ctx: ClientContext): void {
     const rows = listRows()
     const current = snap.current === undefined ? undefined : String(snap.current)
 
-    // Completion flags (background sessions): edge-add only.
+    // 后台会话完成：平台 completed 标记 + running→idle 兜底双通道。
+    // 同一去重键（sessionId#flag），任一通道先到即弹，另一通道自动跳过。
     const flagDiff = diffCompletedFlags(prevCompletedFlags, rows)
     prevCompletedFlags = new Map([...rows].map(([id, row]) => [id, row.completed === true]))
-    for (const hit of flagDiff.additions) {
+    const idleDiff = diffRunningIdle(prevRunningFlags, rows, current)
+    prevRunningFlags = new Map([...rows].map(([id, row]) => [id, row.running === true]))
+    for (const hit of [...flagDiff.additions, ...idleDiff.additions]) {
       notifyCompletion(hit.sessionId, hit.displayTitle, undefined, undefined)
     }
 

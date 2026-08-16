@@ -36,6 +36,8 @@ export interface StagedConversationView {
   turnEnds: number[]
   turnTimings: ReadonlyMap<number, TurnTiming>
   pendingApprovals: PendingApprovalView[]
+  /** Window state; 'loading' means the history rebuild is still in flight. */
+  openState: string
 }
 
 /**
@@ -57,6 +59,34 @@ export function diffCompletedFlags(
     const nowCompleted = row.completed === true
     const wasCompleted = prev.get(id) === true
     if (nowCompleted && !wasCompleted) {
+      additions.push({ sessionId: id, displayTitle: row.displayTitle })
+    }
+  }
+  return { additions }
+}
+
+/**
+ * Running→idle edge diff over the session list for NON-current sessions:
+ * a background session that just stopped running counts as a completion
+ * signal (fallback when the platform's own completed flag does not arm).
+ * First observation only records the baseline.
+ */
+export interface RunningIdleDiff {
+  additions: Array<{ sessionId: string; displayTitle: string }>
+}
+
+export function diffRunningIdle(
+  prev: ReadonlyMap<string, boolean> | undefined,
+  next: ReadonlyMap<string, SessionRow>,
+  current: string | undefined,
+): RunningIdleDiff {
+  if (prev === undefined) return { additions: [] }
+  const additions: RunningIdleDiff['additions'] = []
+  for (const [id, row] of next) {
+    if (id === current) continue
+    const wasRunning = prev.get(id) === true
+    const nowRunning = row.running === true
+    if (wasRunning && !nowRunning) {
       additions.push({ sessionId: id, displayTitle: row.displayTitle })
     }
   }

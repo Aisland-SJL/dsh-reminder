@@ -8,6 +8,7 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const {
   diffCompletedFlags,
+  diffRunningIdle,
   diffStagedConversation,
   formatDuration,
 } = require('../../lib-testing/controller.cjs')
@@ -26,6 +27,7 @@ const staged = (overrides) => ({
   turnEnds: [],
   turnTimings: new Map(),
   pendingApprovals: [],
+  openState: 'open',
   ...overrides,
 })
 
@@ -86,6 +88,33 @@ test('diffStagedConversation: no new turn end does not fire', () => {
   const prev = staged({ running: true, turnEnds: [2] })
   const next = staged({ running: false, turnEnds: [2] })
   assert.deepEqual(diffStagedConversation(prev, next), {})
+})
+
+// ---- diffRunningIdle -------------------------------------------------------------
+
+test('diffRunningIdle: first observation only baselines', () => {
+  const next = new Map([['s1', row({ running: false })]])
+  assert.deepEqual(diffRunningIdle(undefined, next, 's2'), { additions: [] })
+})
+
+test('diffRunningIdle: running→idle edge fires for non-current sessions only', () => {
+  const prev = new Map([['s1', true], ['s2', true], ['s3', false]])
+  const next = new Map([
+    ['s1', row({ sessionId: 's1', running: false })],
+    ['s2', row({ sessionId: 's2', running: false })],
+    ['s3', row({ sessionId: 's3', running: false })],
+  ])
+  const diff = diffRunningIdle(prev, next, 's2') // s2 是当前会话，排除
+  assert.deepEqual(diff.additions, [{ sessionId: 's1', displayTitle: 'Session 1' }])
+})
+
+test('diffRunningIdle: idle→idle and running→running never fire', () => {
+  const prev = new Map([['s1', false], ['s2', true]])
+  const next = new Map([
+    ['s1', row({ sessionId: 's1', running: false })],
+    ['s2', row({ sessionId: 's2', running: true })],
+  ])
+  assert.deepEqual(diffRunningIdle(prev, next, 's9'), { additions: [] })
 })
 
 // ---- formatters ----------------------------------------------------------------

@@ -94,6 +94,7 @@ function conversation(sessionId, overrides) {
     turnEnds: new Map(),
     turnTimings: new Map(),
     pending: [],
+    openState: 'open',
     ...overrides,
   }
 }
@@ -311,4 +312,73 @@ test('wiring: approvalEnabled=false suppresses approval popups', async () => {
   })
   await flush()
   assert.equal(notificationInstances.length, 0, 'gate off: no approval popup')
+})
+test('wiring: background session running→idle fires without the platform completed flag', async () => {
+  notificationInstances.length = 0
+  focusState = false
+  const exports = loadBundle()
+  const harness = buildHarness()
+  exports.apply(harness.ctx)
+  await flush()
+
+  // 列表出现第二个后台会话 s2，running=true（基线记录），随后 running→false
+  let snap = harness.sessionsList.getSnapshot()
+  harness.sessionsList.set({
+    ...snap,
+    ids: ['s1', 's2'],
+    byId: {
+      ...snap.byId,
+      s2: { id: 's2', displayTitle: 'Beta', running: true, pendingInteraction: undefined, completed: undefined },
+    },
+  })
+  snap = harness.sessionsList.getSnapshot()
+  harness.sessionsList.set({
+    ...snap,
+    byId: { ...snap.byId, s2: { ...snap.byId.s2, running: false } },
+  })
+  await flush()
+  const popup = notificationInstances.find((n) => n.options.tag.includes('s2'))
+  assert.ok(popup, 'running→idle fallback pops for the background session')
+  assert.equal(popup.title, '任务完成')
+})
+
+test('wiring: re-attaching a session absorbs historical turns (no late popup)', async () => {
+  notificationInstances.length = 0
+  focusState = false
+  const exports = loadBundle()
+  const harness = buildHarness()
+  // 真实时序：切回会话时窗口还在重建（openState='loading'，历史尚未到达）
+  harness.sessions.binding('s1')
+  harness.convStores.get('s1').set(conversation('s1', {
+    running: false,
+    openState: 'loading',
+    turnEnds: new Map(),
+  }))
+  exports.apply(harness.ctx)
+  await flush()
+
+  // history 陆续到达（仍 loading）：全部进基线，不弹
+  harness.convStores.get('s1').set(conversation('s1', {
+    running: false,
+    openState: 'loading',
+    turnEnds: new Map([[4, 40], [5, 50]]),
+  }))
+  // 窗口 open：历史回合吸收完成，仍不弹
+  harness.convStores.get('s1').set(conversation('s1', {
+    running: false,
+    openState: 'open',
+    turnEnds: new Map([[4, 40], [5, 50]]),
+  }))
+  await flush()
+  assert.equal(notificationInstances.length, 0, 'historical turns are absorbed into the baseline')
+
+  // 之后真正的新回合结束才弹
+  harness.convStores.get('s1').set(conversation('s1', {
+    running: true,
+    openState: 'open',
+    turnEnds: new Map([[4, 40], [5, 50], [6, 60]]),
+  }))
+  await flush()
+  const popup = notificationInstances.find((n) => n.options.tag.includes('#turn6'))
+  assert.ok(popup, 'new turn after the window opened pops normally')
 })
