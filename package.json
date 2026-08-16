@@ -35,7 +35,8 @@
     "dsh.plugin.json",
     "README.md",
     "LICENSE",
-    "assets"
+    "assets",
+    "README.en.md"
   ],
   "scripts": {
     "build": "node build.mjs",
