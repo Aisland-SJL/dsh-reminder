@@ -55,11 +55,12 @@
 
 | DSH version | Status |
 |---|---|
-| 0.2.2-rc.5, 0.3.0-rc.2 | 0.2.0 checked in an isolated web instance: installs, loads, settings page works, session list is read |
-| Other 0.2.x / 0.3.x | Not tested one by one; 0.2.0 no longer calls DSH's settings or remote interfaces and only reads the session list |
+| 0.3.0-rc.4 (Windows desktop app) | 0.2.0 tested with real tasks: the test notification, "Task complete" and "Waiting for your approval" all pop |
+| 0.2.2-rc.5, 0.3.0-rc.2, 0.3.0-rc.4 (web) | 0.2.0 checked in isolated web instances: installs, loads, settings page works, session list is read |
+| Other 0.2.x / 0.3.x | Not tested one by one; 0.2.0 no longer calls DSH's settings or remote interfaces; it reads the session list and, where the host has one, the session status table |
 | 0.1.x | Use the [v0.1.0](https://github.com/Aisland-SJL/dsh-reminder/tree/v0.1.0) source; 0.1.0 does not load on 0.2 or later |
 
-Popups triggered by real tasks are covered by automated tests; they were not verified version by version in live conversations with a model before release, and the desktop app was not tested. If a popup does not appear, please open an issue.
+Not tested before release: clicking a popup to jump back to its conversation, the "Waiting for your answer" popup (when the AI asks you a question), and real tasks on the web profile or on DSH 0.2.x. If a popup does not appear, open Settings → Reminders, copy the "Recent activity" lines and open an issue.
 
 ---
 
