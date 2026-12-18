@@ -133,15 +133,17 @@ export function apply(ctx: any): void {
     for (const hit of diff.interactions) {
       if (!current.approvalEnabled) { record('interaction skipped (switched off): ' + hit.sessionId); continue }
       const tag = 'wait ' + hit.displayTitle + ' @' + String(now)
-      const zhTitle = hit.kind === 'approval' ? '等待你的许可' : '等待你的回复'
-      const enTitle = hit.kind === 'approval' ? 'Waiting for your approval' : 'Waiting for your answer'
+      // Hosts name the kind differently ('approval', 'tool-approval', ...); match loosely.
+      const isApproval = /approv|permission/i.test(hit.kind)
+      const zhTitle = isApproval ? '等待你的许可' : '等待你的回复'
+      const enTitle = isApproval ? 'Waiting for your approval' : 'Waiting for your answer'
       const shown = popupNotify(uiIsChinese() ? zhTitle : enTitle, {
         tag, body: hit.displayTitle, sessionId: hit.sessionId,
         durationMs: popupDurationMs(current.completionDuration),
         icon: ICON_APPROVAL,
         onOpen: open,
       })
-      record('waiting for you, popup ' + (shown ? 'sent to system: ' : 'BLOCKED (permission=' + notifyState() + '): ') + tag)
+      record('waiting for you (kind=' + (hit.kind || '?') + '), popup ' + (shown ? 'sent to system: ' : 'BLOCKED (permission=' + notifyState() + '): ') + tag)
     }
   }
 
@@ -156,10 +158,22 @@ export function apply(ctx: any): void {
   // Optional: hosts without uiSession simply never run this callback.
   if (typeof ctx.inject === 'function') {
     try {
-      ctx.inject(['uiSession'], (statusCtx: any) => {
-        const source = statusCtx.uiSession?.sessionStatus
-        if (typeof source?.getSnapshot !== 'function' || typeof source?.subscribe !== 'function') return
+      // The status table is its own sub-service: the host rejects reading
+      // `uiSession.sessionStatus` unless both names are injected.
+      ctx.inject(['uiSession', 'uiSession.sessionStatus'], (statusCtx: any) => {
+        let source: any
+        try {
+          source = statusCtx.uiSession?.sessionStatus
+        } catch (error) {
+          record('session status source refused: ' + String(error))
+          return
+        }
+        if (typeof source?.getSnapshot !== 'function' || typeof source?.subscribe !== 'function') {
+          record('session status source has an unknown shape: waiting prompts are not seen')
+          return
+        }
         statusSource = source
+        record('session status source attached: waiting prompts are seen')
         reconcile()
         const dispose = source.subscribe(reconcile)
         statusCtx.effect(() => () => {

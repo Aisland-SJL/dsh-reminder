@@ -105,7 +105,7 @@ function buildHarness(options = {}) {
   }
   if (options.newHost) {
     ctx.inject = (names, callback) => {
-      assert.deepEqual(names, ['uiSession'])
+      assert.deepEqual(names, ['uiSession', 'uiSession.sessionStatus'])
       callback({ uiSession: { sessionStatus: status }, effect: (fn) => { fn() } })
     }
   }
