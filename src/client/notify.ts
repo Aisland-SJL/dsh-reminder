@@ -3,6 +3,7 @@
  * with a short two-note chime. Clicking the popup focuses the DSH window and
  * opens the owning session; it closes itself after 3-5s.
  */
+import { record } from './debug.ts'
 
 /** Ask for notification permission once (default state only). */
 export function requestNotifyPermission(): void {
@@ -118,6 +119,18 @@ function playChime(): void {
 }
 
 /**
+ * A short system tag for a logical tag. Windows limits a toast's tag to 64
+ * characters (16 on older builds) and a desktop shell may pass the web tag
+ * straight through, so a long "session id + suffix" tag can make the system
+ * drop the toast without any error reaching the page.
+ */
+export function shortTag(tag: string): string {
+  let hash = 5381
+  for (let i = 0; i < tag.length; i += 1) hash = ((hash * 33) ^ tag.charCodeAt(i)) >>> 0
+  return 'dshr-' + hash.toString(36)
+}
+
+/**
  * Show one cross-window notification popup. Returns false when the
  * environment cannot notify (unsupported/denied).
  */
@@ -132,7 +145,7 @@ export function popupNotify(title: string, options: PopupNotifyOptions): boolean
   // 关闭/忽略由自动消散（3-5s）承担，点击本体即回 DSH。
   const notificationOptions = {
     body: options.body,
-    tag: options.tag,
+    tag: shortTag(options.tag),
     silent: true,
     ...(options.icon !== undefined ? { icon: options.icon } : {}),
   } as NotificationOptions
@@ -140,13 +153,14 @@ export function popupNotify(title: string, options: PopupNotifyOptions): boolean
   try {
     notification = new Notification(title, notificationOptions)
   } catch (error) {
-    const debug = (window as unknown as { __dshReminderDebug?: { events: string[] } }).__dshReminderDebug
     const message = error instanceof Error ? (error.name + ': ' + error.message) : String(error)
-    if (debug !== undefined && debug !== null) debug.events.push(Date.now() + ' notification construct FAILED: ' + message)
-    console.error('[dsh-reminder] notification construct failed:', error)
+    record('notification construct FAILED: ' + message)
     return false
   }
-  console.info('[dsh-reminder] notification created:', title, '| tag=' + options.tag)
+  // The system reports back asynchronously: a refused notification still
+  // constructs, so these two events are the only proof of what happened.
+  notification.onshow = () => { record('system showed: ' + options.tag) }
+  notification.onerror = () => { record('system REFUSED: ' + options.tag) }
   if (options.sound !== false) playChime()
   const timer = setTimeout(() => {
     notification.close()

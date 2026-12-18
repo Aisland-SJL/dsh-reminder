@@ -24,6 +24,9 @@ export const zh = {
   'settings.permissionButton': '开启并测试通知',
   'settings.testTitle': '测试通知',
   'settings.testBody': '通知通道正常！任务完成或对话等你时，就会这样提醒你。',
+  'settings.log': '最近记录',
+  'settings.logDesc': '插件发现了什么、交给系统了什么，最新的在最上面。反馈「没弹窗」时请附上这一段。',
+  'settings.logEmpty': '还没有记录。',
 } satisfies Record<string, string>
 
 /** The reminder namespace key union. */
@@ -50,6 +53,9 @@ export const en = {
   'settings.permissionButton': 'Enable and test notifications',
   'settings.testTitle': 'Test notification',
   'settings.testBody': 'The notification channel works! Completion and waiting popups will look like this.',
+  'settings.log': 'Recent activity',
+  'settings.logDesc': 'What the plugin noticed and what it handed to the system, newest first. Include this when reporting a popup that did not appear.',
+  'settings.logEmpty': 'Nothing yet.',
 } satisfies Record<ReminderKey, string>
 
 /** Locale namespace id registered under ctx.locale. */

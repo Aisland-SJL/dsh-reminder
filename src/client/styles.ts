@@ -63,6 +63,21 @@ export const cssText = `
   font-size: 14px;
   line-height: 22px;
 }
+.dsh_reminder_logList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 8px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  opacity: 0.8;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.dsh_reminder_logLine {
+  display: block;
+}
 .dsh_reminder_rowDesc {
   color: var(--dsw-alias-label-tertiary);
   font-size: 13px;

@@ -134,6 +134,7 @@ test('wiring: a finished run pops 「任务完成」 once, with duration, and cl
   assert.equal(popup.title, '任务完成')
   assert.match(popup.options.body, /^Alpha · \d+s$/)
   assert.equal(popup.options.silent, true)
+  assert.ok(popup.options.tag.length <= 16, 'system tag stays within the oldest Windows toast limit: ' + popup.options.tag)
   assert.equal(popup.options.actions, undefined, 'no actions: Chrome page notifications reject them')
   harness.setRow('s1', { running: false })
   await flush()

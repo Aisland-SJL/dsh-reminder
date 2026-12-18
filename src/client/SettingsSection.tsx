@@ -5,7 +5,8 @@
  * settings write goes through the injected update verb, which saves to
  * this browser's localStorage.
  */
-import { useEffect, useState, type ReactElement } from 'react'
+import { useEffect, useState, useSyncExternalStore, type ReactElement } from 'react'
+import { debugLog } from './debug.ts'
 import {
   defaultReminderSettings,
   type ReminderSettings,
@@ -132,6 +133,36 @@ function PermissionRow({ t }: { t: (key: import('./locales.ts').ReminderKey, par
   )
 }
 
+/** How many of the latest events the page shows. */
+const LOG_ROWS = 12
+
+const two = (n: number): string => (n < 10 ? '0' : '') + String(n)
+const clock = (at: number): string => {
+  const d = new Date(at)
+  return two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds())
+}
+
+/** The latest plugin events, newest first — what to look at (or send along) when a popup did not appear. */
+function LogPanel({ t }: { t: ReminderSectionProps['t'] }): ReactElement {
+  const events = useSyncExternalStore(debugLog.subscribe, debugLog.getSnapshot)
+  const latest = events.slice(-LOG_ROWS).reverse()
+  return (
+    <div className="dsh_reminder_row dsh_reminder_log">
+      <span className="dsh_reminder_rowText">
+        <span className="dsh_reminder_rowTitle">{t('settings.log')}</span>
+        <span className="dsh_reminder_rowDesc">{t('settings.logDesc')}</span>
+        <span className="dsh_reminder_logList">
+          {latest.length === 0
+            ? t('settings.logEmpty')
+            : latest.map((event, index) => (
+              <span key={String(event.at) + ':' + String(index)} className="dsh_reminder_logLine">{clock(event.at) + '  ' + event.text}</span>
+            ))}
+        </span>
+      </span>
+    </div>
+  )
+}
+
 /**
  * Render the reminder settings page.
  * @param props - runtime share, injected face (useSettings + update), locale seat.
@@ -171,6 +202,7 @@ export function ReminderSection({ useSettings, update, t }: ReminderSectionProps
         disabled
         onChange={() => undefined}
       />
+      <LogPanel t={t} />
     </section>
   )
 }

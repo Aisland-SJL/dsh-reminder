@@ -15,6 +15,7 @@ import { ReminderSection, type ReminderSectionInjected } from './SettingsSection
 import { diffSessions, formatDuration, toPendingView, type SessionRow, type TrackedSession } from './controller.ts'
 import { ICON_APPROVAL, ICON_COMPLETION, popupDurationMs, popupNotify, requestNotifyPermission, unlockAudio } from './notify.ts'
 import { createSettingsStore } from './settings-store.ts'
+import { debugLog, record } from './debug.ts'
 
 /** Required services: the session list, the slot registry, and the locale registry. */
 export const inject = ['sessions', 'slots', 'locale']
@@ -48,16 +49,9 @@ export function apply(ctx: any): void {
   requestNotifyPermission()
 
   const notifyState = (): string => (typeof Notification === 'undefined' ? 'unsupported' : Notification.permission)
-  // Debug outlet: recent events on window for troubleshooting (capped).
-  const debugEvents: string[] = []
-  const record = (text: string): void => {
-    console.info('[dsh-reminder]', text)
-    debugEvents.push(Date.now() + ' ' + text)
-    if (debugEvents.length > 200) debugEvents.splice(0, debugEvents.length - 200)
-  }
   // `rows()` shows what the plugin currently reads from the host's session list.
   ;(window as unknown as { __dshReminderDebug?: object }).__dshReminderDebug = {
-    events: debugEvents,
+    get events() { return debugLog.getSnapshot().map((event) => event.at + ' ' + event.text) },
     rows: () => { try { return [...listRows().values()] } catch (error) { return String(error) } },
   }
   record('loaded (v0.2); permission=' + notifyState())
@@ -118,23 +112,27 @@ export function apply(ctx: any): void {
     }
     const now = Date.now()
     const diff = diffSessions(tracked, rows, now)
+    for (const [id, row] of rows) {
+      const before = tracked?.get(id)
+      if (before !== undefined && !before.running && row.running) record('run started: ' + row.displayTitle)
+    }
     tracked = diff.state
     const current = settings.getSnapshot().value
     for (const hit of diff.completions) {
       if (!current.completionEnabled) { record('completion skipped (switched off): ' + hit.sessionId); continue }
       const body = hit.durationMs === undefined ? hit.displayTitle : hit.displayTitle + ' · ' + formatDuration(hit.durationMs)
-      const tag = hit.sessionId + '#done:' + String(now)
+      const tag = 'done ' + hit.displayTitle + ' @' + String(now)
       const shown = popupNotify(uiIsChinese() ? '任务完成' : 'Task complete', {
         tag, body, sessionId: hit.sessionId,
         durationMs: popupDurationMs(current.completionDuration),
         icon: ICON_COMPLETION,
         onOpen: open,
       })
-      record('completion popup ' + (shown ? 'SHOWN: ' : 'BLOCKED (permission=' + notifyState() + '): ') + tag)
+      record('run ended, popup ' + (shown ? 'sent to system: ' : 'BLOCKED (permission=' + notifyState() + '): ') + tag)
     }
     for (const hit of diff.interactions) {
       if (!current.approvalEnabled) { record('interaction skipped (switched off): ' + hit.sessionId); continue }
-      const tag = hit.sessionId + '#wait:' + hit.pendingId
+      const tag = 'wait ' + hit.displayTitle + ' @' + String(now)
       const zhTitle = hit.kind === 'approval' ? '等待你的许可' : '等待你的回复'
       const enTitle = hit.kind === 'approval' ? 'Waiting for your approval' : 'Waiting for your answer'
       const shown = popupNotify(uiIsChinese() ? zhTitle : enTitle, {
@@ -143,7 +141,7 @@ export function apply(ctx: any): void {
         icon: ICON_APPROVAL,
         onOpen: open,
       })
-      record('interaction popup ' + (shown ? 'SHOWN: ' : 'BLOCKED (permission=' + notifyState() + '): ') + tag)
+      record('waiting for you, popup ' + (shown ? 'sent to system: ' : 'BLOCKED (permission=' + notifyState() + '): ') + tag)
     }
   }
 
