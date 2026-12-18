@@ -1,120 +1,101 @@
 /**
  * dsh-reminder client detection logic: pure diff helpers over the DSH
- * client snapshots (session list + staged conversation). No DOM, no React,
+ * client session list. No DOM, no React,
  * no package imports — unit-tested through the standalone test build.
  */
-/** Interaction statuses the session list projects (see PendingInteractionStatus). */
-export type InteractionStatus = 'approval' | 'plan-review' | 'question'
+/** One pending user interaction of a session (approval, question, plan review…). */
+export interface PendingInteractionView {
+  /** Interaction kind as the host reports it ('approval', 'question', …). */
+  kind: string
+  /** Host identity of this interaction; '' on hosts that expose none. */
+  key: string
+}
 
 /** The session-list projection this controller consumes. */
 export interface SessionRow {
   sessionId: string
   displayTitle: string
   running: boolean
-  pendingInteraction?: InteractionStatus
-  completed?: boolean
+  pending?: PendingInteractionView
+  /** The last run ended in an error (no completion popup for it). */
+  failed?: boolean
 }
 
-/** One pending approval wait from a conversation snapshot. */
-export interface PendingApprovalView {
-  approvalId: string
-  toolName: string
-  reason?: string
-}
-
-/** Turn timing pair from the conversation snapshot. */
-export interface TurnTiming {
-  startTime: number
-  endTime?: number
-}
-
-/** The staged conversation projection this controller consumes. */
-export interface StagedConversationView {
+/** What the tracker remembers about one session between observations. */
+export interface TrackedSession {
   running: boolean
-  lastAgentError: string | null
-  /** Sorted turn numbers with a recorded turn/end. */
-  turnEnds: number[]
-  turnTimings: ReadonlyMap<number, TurnTiming>
-  pendingApprovals: PendingApprovalView[]
-  /** Window state; 'loading' means the history rebuild is still in flight. */
-  openState: string
+  /** When this client saw the run start; undefined if it was already running at first sight. */
+  startedAt?: number
+  /** Identity of the pending interaction last seen ('' = none). */
+  pendingId: string
+}
+
+/** One observation's outcome: the next tracker state plus the popups to show. */
+export interface SessionDiff {
+  state: Map<string, TrackedSession>
+  completions: Array<{ sessionId: string; displayTitle: string; durationMs?: number }>
+  interactions: Array<{ sessionId: string; displayTitle: string; kind: string; pendingId: string }>
+}
+
+/** Identity of a pending interaction; '' when nothing is pending. */
+export function pendingIdOf(pending: PendingInteractionView | undefined): string {
+  return pending === undefined ? '' : pending.kind + ':' + pending.key
 }
 
 /**
- * Completed-flag edge diff over the session list: rows whose completed bit
- * flipped from absent/false to true. First observation only records the
- * baseline (mirrors the app's own reminder semantics).
+ * Normalize the host's pendingInteraction value: old hosts report a bare
+ * kind string, newer hosts an object with kind and key.
  */
-export interface CompletedFlagDiff {
-  additions: Array<{ sessionId: string; displayTitle: string }>
-}
-
-export function diffCompletedFlags(
-  prev: ReadonlyMap<string, boolean> | undefined,
-  next: ReadonlyMap<string, SessionRow>,
-): CompletedFlagDiff {
-  if (prev === undefined) return { additions: [] }
-  const additions: CompletedFlagDiff['additions'] = []
-  for (const [id, row] of next) {
-    const nowCompleted = row.completed === true
-    const wasCompleted = prev.get(id) === true
-    if (nowCompleted && !wasCompleted) {
-      additions.push({ sessionId: id, displayTitle: row.displayTitle })
-    }
-  }
-  return { additions }
-}
-
-/**
- * Running→idle edge diff over the session list for NON-current sessions:
- * a background session that just stopped running counts as a completion
- * signal (fallback when the platform's own completed flag does not arm).
- * First observation only records the baseline.
- */
-export interface RunningIdleDiff {
-  additions: Array<{ sessionId: string; displayTitle: string }>
-}
-
-export function diffRunningIdle(
-  prev: ReadonlyMap<string, boolean> | undefined,
-  next: ReadonlyMap<string, SessionRow>,
-  current: string | undefined,
-): RunningIdleDiff {
-  if (prev === undefined) return { additions: [] }
-  const additions: RunningIdleDiff['additions'] = []
-  for (const [id, row] of next) {
-    if (id === current) continue
-    const wasRunning = prev.get(id) === true
-    const nowRunning = row.running === true
-    if (wasRunning && !nowRunning) {
-      additions.push({ sessionId: id, displayTitle: row.displayTitle })
-    }
-  }
-  return { additions }
-}
-
-/** Staged-conversation edge diff: every fresh turn end without an agent error. */
-export interface StagedDiff {
-  completedTurn?: { turn: number; startTime?: number; endTime?: number }
-}
-
-export function diffStagedConversation(
-  prev: StagedConversationView | undefined,
-  next: StagedConversationView,
-): StagedDiff {
-  if (prev === undefined) return {}
-  if (next.lastAgentError !== null) return {}
-  const prevLast = prev.turnEnds.length > 0 ? prev.turnEnds[prev.turnEnds.length - 1] : -1
-  const nextLast = next.turnEnds.length > 0 ? next.turnEnds[next.turnEnds.length - 1] : -1
-  if (nextLast <= prevLast) return {}
-  const timing = next.turnTimings.get(nextLast)
+export function toPendingView(raw: unknown): PendingInteractionView | undefined {
+  if (raw === undefined || raw === null || raw === false) return undefined
+  if (typeof raw === 'string') return raw === '' ? undefined : { kind: raw, key: '' }
+  if (typeof raw !== 'object') return undefined
+  const value = raw as { kind?: unknown; key?: unknown }
   return {
-    completedTurn: {
-      turn: nextLast,
-      startTime: timing?.startTime,
-      endTime: timing?.endTime,
-    },
+    kind: typeof value.kind === 'string' ? value.kind : '',
+    key: typeof value.key === 'string' ? value.key : '',
   }
+}
+
+/**
+ * Edge detection over the whole session list.
+ *
+ * - Completion: a session this client saw running has stopped, nothing is
+ *   waiting on the user, and the run did not fail.
+ * - Interaction: a session already being tracked shows a pending interaction
+ *   whose identity differs from the one last seen.
+ *
+ * The first observation, and the first sight of any session, only record a
+ * baseline: whatever was already running or waiting when the page loaded
+ * never pops.
+ */
+export function diffSessions(
+  prev: ReadonlyMap<string, TrackedSession> | undefined,
+  next: ReadonlyMap<string, SessionRow>,
+  now: number,
+): SessionDiff {
+  const state = new Map<string, TrackedSession>()
+  const completions: SessionDiff['completions'] = []
+  const interactions: SessionDiff['interactions'] = []
+  for (const [id, row] of next) {
+    const before = prev?.get(id)
+    const pendingId = pendingIdOf(row.pending)
+    let startedAt: number | undefined
+    if (row.running) startedAt = before === undefined ? undefined : (before.running ? before.startedAt : now)
+    state.set(id, { running: row.running, startedAt, pendingId })
+    if (before === undefined) continue
+    if (before.running && !row.running && pendingId === '' && row.failed !== true) {
+      completions.push({
+        sessionId: id,
+        displayTitle: row.displayTitle,
+        durationMs: before.startedAt === undefined ? undefined : Math.max(0, now - before.startedAt),
+      })
+    }
+    if (pendingId !== '' && pendingId !== before.pendingId) {
+      interactions.push({ sessionId: id, displayTitle: row.displayTitle, kind: row.pending?.kind ?? '', pendingId })
+    }
+  }
+  return { state, completions, interactions }
 }
 
 /** Format a millisecond duration as "Xm Ys" / "Ys" / "<1s". */

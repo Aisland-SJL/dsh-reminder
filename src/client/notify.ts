@@ -1,9 +1,7 @@
 /**
- * Cross-window bottom-right notifications (Codex/Workbuddy style) via the
- * browser Notification API. Shown ONLY when the DSH window is not the
- * user's focused foreground window; clicking the popup focuses the DSH
- * window and opens the owning session; the 忽略 action (or the 3-5s
- * auto-close) dismisses it. No sound, ever.
+ * Cross-window bottom-right notifications via the browser Notification API,
+ * with a short two-note chime. Clicking the popup focuses the DSH window and
+ * opens the owning session; it closes itself after 3-5s.
  */
 
 /** Ask for notification permission once (default state only). */

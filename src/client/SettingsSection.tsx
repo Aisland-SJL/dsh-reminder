@@ -2,10 +2,9 @@
  * The reminder settings page: switches for the two reminder kinds, the
  * popup duration (3-5s), and an explicit notification-permission row
  * (Chrome only shows the permission prompt from a user gesture). Every
- * settings write goes through the injected update verb -> ctx remote
- * updateSettings.
+ * settings write goes through the injected update verb, which saves to
+ * this browser's localStorage.
  */
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { useEffect, useState, type ReactElement } from 'react'
 import {
   defaultReminderSettings,
@@ -21,8 +20,12 @@ export interface ReminderSectionInjected {
   update: (field: ReminderSettingsField, value: unknown) => Promise<void>
 }
 
-/** Full section props: runtime share + injected face + locale seat. */
-export type ReminderSectionProps = PropsRuntime<'settings.section'> & InjectFace<ReminderSectionInjected> & PropsLocale<'reminder'>
+/** Section props as the slot runtime hands them over: the settings hook, the write verb, and the locale seat. */
+export interface ReminderSectionProps {
+  useSettings: <T>(selector: (snapshot: { value: ReminderSettings }) => T) => T
+  update: (field: ReminderSettingsField, value: unknown) => Promise<void>
+  t: (key: import('./locales.ts').ReminderKey, params?: Record<string, string>) => string
+}
 
 interface ToggleRowProps {
   label: string

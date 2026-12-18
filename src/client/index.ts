@@ -1,157 +1,77 @@
 /**
- * dsh-reminder client plugin: Codex/Workbuddy-style cross-window reminders.
- * Mounts the plugin-owned settings Remote (plugin namespaces are outside
- * the web settings API's allowlist), observes the session list and the
- * staged conversation snapshot, and — ONLY when the DSH window is not the
- * user's focused foreground window — pops a bottom-right desktop
- * notification when a task completes or an approval waits for the user.
- * Clicking the popup focuses DSH and opens the session; 忽略 dismisses it;
- * it auto-closes after 3-5s. No sound, no in-page cards.
+ * dsh-reminder client plugin: cross-window desktop reminders. It watches the
+ * host's session list and pops a bottom-right notification when a run ends
+ * or a session starts waiting for the user; clicking the popup focuses DSH
+ * and opens that session.
+ *
+ * Since 0.2.0 the plugin reads only the session list (plus the optional
+ * session-status source of newer hosts) and keeps its preferences in
+ * localStorage. It imports no host package at runtime, so a host release
+ * that reshapes its settings or remote interfaces cannot stop it loading.
  */
-// Type-only: the settings.section SlotMap (the settings surface contract).
-import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
-// Type-only: the ctx.locale Context merge.
-import type {} from '@deepseek-ai/dsh-client-locale/client'
-// Type-only: the forwarded Host-event face and SessionId branding.
-import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
-import {
-  createSnapshotStore,
-  type ClientContext,
-  type ISessions,
-} from '@deepseek-ai/dsh-client-runtime/client'
-import { NS, zh, en } from './locales.ts'
+import { NS, zh, en, uiIsChinese } from './locales.ts'
 import { adoptStyles } from './styles.ts'
 import { ReminderSection, type ReminderSectionInjected } from './SettingsSection.tsx'
-import { REMINDER_REMOTE } from './remote.ts'
-import {
-  diffCompletedFlags,
-  diffRunningIdle,
-  diffStagedConversation,
-  formatDuration,
-  type PendingApprovalView,
-  type SessionRow,
-  type StagedConversationView,
-} from './controller.ts'
+import { diffSessions, formatDuration, toPendingView, type SessionRow, type TrackedSession } from './controller.ts'
 import { ICON_APPROVAL, ICON_COMPLETION, popupDurationMs, popupNotify, requestNotifyPermission, unlockAudio } from './notify.ts'
-import {
-  defaultReminderSettings,
-  normalizeReminderSettings,
-  type ReminderSettings,
-  type ReminderSettingsUpdate,
-} from '../contract.ts'
+import { createSettingsStore } from './settings-store.ts'
 
-/** Required services: sessions projection, wire handle, remote face, slots, and locale. */
-export const inject = ['sessions', 'connection', 'remote', 'slots', 'locale']
+/** Required services: the session list, the slot registry, and the locale registry. */
+export const inject = ['sessions', 'slots', 'locale']
 
-/** Placeholder approval id for the list-status-only fallback (no conversation wait visible yet). */
-const FALLBACK_APPROVAL_ID = ''
+/** DSH 0.1 stores the open session on the list; 0.2+ marks it by main-view retention. */
+function currentSessionOf(snapshot: any): string {
+  if (typeof snapshot?.current === 'string') return snapshot.current
+  const rows = Object.values(snapshot?.byId ?? {}) as any[]
+  const row = rows.find((candidate) => (candidate?.retainedBy?.mainView ?? 0) > 0)
+  return typeof row?.id === 'string' ? row.id : ''
+}
 
-/** 后台会话兜底通道的去重时间窗：同刻双通道触发只弹一次，新周期可再弹。 */
-const FLAG_DEDUPE_WINDOW_MS = 8000
-
-const asSessionId = (value: string): SessionId => value as unknown as SessionId
+/** Open a session through whichever navigation face this host has. */
+function openHostSession(ctx: any, sessions: any, id: string): void {
+  try {
+    const ui = typeof ctx?.get === 'function' ? ctx.get('uiWorkspace') : undefined
+    if (typeof ui?.openSession === 'function') { ui.openSession(id); return }
+    if (typeof sessions?.open === 'function') sessions.open(id)
+  } catch (error) {
+    console.error('[dsh-reminder] open session failed:', error)
+  }
+}
 
 /**
  * Compose the reminder surface.
  * @param ctx - client root context.
  */
-export function apply(ctx: ClientContext): void {
+export function apply(ctx: any): void {
   adoptStyles()
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-reminder: dictionaries')
   requestNotifyPermission()
-  const log = (...args: unknown[]): void => {
-    console.info('[dsh-reminder]', ...args)
-  }
-  const notifyState = (): string => {
-    if (typeof Notification === 'undefined') return 'unsupported'
-    return Notification.permission
-  }
-  // 调试出口：把事件记录挂到 window 上，便于排查（只读数组）
+
+  const notifyState = (): string => (typeof Notification === 'undefined' ? 'unsupported' : Notification.permission)
+  // Debug outlet: recent events on window for troubleshooting (capped).
   const debugEvents: string[] = []
   const record = (text: string): void => {
-    log(text)
+    console.info('[dsh-reminder]', text)
     debugEvents.push(Date.now() + ' ' + text)
-    ;(window as unknown as { __dshReminderDebug?: { events: string[] } }).__dshReminderDebug = { events: debugEvents }
+    if (debugEvents.length > 200) debugEvents.splice(0, debugEvents.length - 200)
   }
-  record('loaded (cross-window notify v0.2); permission=' + notifyState())
-
-  const sessions = ctx.get('sessions') as unknown as ISessions
-
-  // ---- settings transport (plugin-owned Typert Remote) ---------------------
-  const settingsStore = createSnapshotStore({ value: defaultReminderSettings() })
-  let currentSettings: ReminderSettings = defaultReminderSettings()
-  const syncSettings = (value: ReminderSettings | undefined): void => {
-    currentSettings = normalizeReminderSettings(value)
-    settingsStore.set({ value: currentSettings })
+  // `rows()` shows what the plugin currently reads from the host's session list.
+  ;(window as unknown as { __dshReminderDebug?: object }).__dshReminderDebug = {
+    events: debugEvents,
+    rows: () => { try { return [...listRows().values()] } catch (error) { return String(error) } },
   }
+  record('loaded (v0.2); permission=' + notifyState())
 
-  /** The mounted reminder namespace service's callable face. */
-  interface ReminderNamespaceFace {
-    getSettings(): Promise<{ ok: true; value: ReminderSettings } | { ok: false; error: { code: string; message: string; details: object } }>
-    updateSettings(update: ReminderSettingsUpdate): Promise<{ ok: true; value: ReminderSettings } | { ok: false; error: { code: string; message: string; details: object } }>
-  }
+  const sessions: any = typeof ctx.get === 'function' ? ctx.get('sessions') : ctx.sessions
+  const settings = createSettingsStore()
 
-  let reminderRemote: ReminderNamespaceFace | undefined
-  let settingsGeneration = 0
-  let settingsTail: Promise<void> = Promise.resolve()
-
-  const loadSettings = async (): Promise<void> => {
-    const remote = reminderRemote
-    if (remote === undefined) return
-    const generation = ++settingsGeneration
-    try {
-      const result = await remote.getSettings()
-      if (reminderRemote !== remote || generation !== settingsGeneration) return
-      if (result.ok) syncSettings(result.value)
-    } catch (error) {
-      if (reminderRemote === remote && generation === settingsGeneration) {
-        console.error('[dsh-reminder] settings read failed:', error)
-      }
-    }
-  }
-
-  const updateSettings = (update: ReminderSettingsUpdate): Promise<void> => {
-    const operation = settingsTail.then(async () => {
-      const remote = reminderRemote
-      if (remote === undefined) return
-      const generation = ++settingsGeneration
-      try {
-        const result = await remote.updateSettings(update)
-        if (reminderRemote !== remote || generation !== settingsGeneration) return
-        if (result.ok) syncSettings(result.value)
-      } catch (error) {
-        if (reminderRemote === remote && generation === settingsGeneration) {
-          console.error('[dsh-reminder] settings update failed:', error)
-        }
-      }
-    })
-    settingsTail = operation.catch(() => {})
-    return operation
-  }
-
-  ctx.effect(async () => {
-    const dispose = await ctx.remote.$mount(REMINDER_REMOTE)
-    reminderRemote = (ctx.reflect as unknown as { get(name: string): unknown }).get('remote.reminder') as ReminderNamespaceFace | undefined
-    if (reminderRemote === undefined) {
-      throw new Error('dsh-reminder: the reminder Remote namespace did not mount')
-    }
-    await loadSettings()
-    return () => {
-      settingsGeneration += 1
-      reminderRemote = undefined
-      void dispose()
-    }
-  }, 'dsh-reminder: remote')
-
-  // Chrome 的自动播放策略：音频上下文必须在用户手势中创建/恢复。
-  // 首次点击/按键即解锁音频；权限仍为 default 时顺带申请一次。
+  // Chrome autoplay policy: the audio context must be created/resumed inside
+  // a user gesture. The first click or key press unlocks it and, while the
+  // permission is still undecided, asks for it once.
   {
     const gesture = (): void => {
       unlockAudio()
-      if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
-        requestNotifyPermission()
-        record('permission requested from user gesture; result=' + notifyState())
-      }
+      if (typeof Notification !== 'undefined' && Notification.permission === 'default') requestNotifyPermission()
       window.removeEventListener('pointerdown', gesture)
       window.removeEventListener('keydown', gesture)
     }
@@ -159,221 +79,111 @@ export function apply(ctx: ClientContext): void {
     window.addEventListener('keydown', gesture)
   }
 
-  // ---- snapshot projections ----------------------------------------------
+  // ---- session list projection ---------------------------------------------
+  /** Newer hosts publish running / pending / failed per session here; absent on older hosts. */
+  let statusSource: any
+
   const listRows = (): Map<string, SessionRow> => {
-    const snap = sessions.list.getSnapshot()
     const rows = new Map<string, SessionRow>()
-    for (const id of snap.ids) {
-      const row = snap.byId[id]
-      if (row === undefined) continue
-      rows.set(row.id, {
-        sessionId: row.id,
-        displayTitle: row.displayTitle,
-        running: row.running,
-        pendingInteraction: row.pendingInteraction,
-        completed: row.completed,
+    const snapshot = sessions?.list?.getSnapshot?.()
+    const statuses = statusSource?.getSnapshot?.()
+    for (const [id, row] of Object.entries(snapshot?.byId ?? {}) as Array<[string, any]>) {
+      if (row === undefined || row === null) continue
+      // Sub-agent and side sessions are not shown in the sidebar; their runs are not the user's tasks.
+      if (row.origin === 'subagent' || row.origin === 'side' || typeof row.parentId === 'string') continue
+      const status = typeof statuses?.get === 'function' ? statuses.get(id) : undefined
+      const title = [row.displayTitle, row.title, row.name].find((value) => typeof value === 'string' && value !== '')
+      rows.set(id, {
+        sessionId: id,
+        displayTitle: title ?? 'DSH',
+        running: (status?.running ?? row.running) === true,
+        pending: toPendingView(status !== undefined ? status.pendingInteraction : row.pendingInteraction),
+        failed: status?.completionFailed === true,
       })
     }
     return rows
   }
 
-  const toWaitView = (wait: unknown): PendingApprovalView | undefined => {
-    if (typeof wait !== 'object' || wait === null) return undefined
-    const candidate = wait as { kind?: unknown; payload?: unknown }
-    if (candidate.kind !== 'approval' || typeof candidate.payload !== 'object' || candidate.payload === null) return undefined
-    const payload = candidate.payload as { approvalId?: unknown; toolName?: unknown; reason?: unknown }
-    if (typeof payload.approvalId !== 'string') return undefined
-    return {
-      approvalId: payload.approvalId,
-      toolName: typeof payload.toolName === 'string' ? payload.toolName : '',
-      reason: typeof payload.reason === 'string' ? payload.reason : undefined,
-    }
-  }
+  // ---- popups ----------------------------------------------------------------
+  const open = (id: string): void => { openHostSession(ctx, sessions, id) }
 
-  /** Approval waits of one session; binding replay makes them visible even for never-staged sessions. */
-  const approvalWaitsOf = (sessionId: string): PendingApprovalView[] => {
-    const binding = sessions.binding(asSessionId(sessionId))
-    const conv = binding?.session.getSnapshot()
-    if (conv === undefined) return []
-    const waits: PendingApprovalView[] = []
-    for (const wait of conv.pending) {
-      const view = toWaitView(wait)
-      if (view !== undefined) waits.push(view)
-    }
-    return waits
-  }
-
-  const stagedView = (sessionId: string): StagedConversationView | undefined => {
-    const conv = sessions.binding(asSessionId(sessionId))?.session.getSnapshot()
-    if (conv === undefined) return undefined
-    const pendingApprovals: PendingApprovalView[] = []
-    for (const wait of conv.pending) {
-      const view = toWaitView(wait)
-      if (view !== undefined) pendingApprovals.push(view)
-    }
-    return {
-      running: conv.running,
-      lastAgentError: conv.lastAgentError,
-      turnEnds: [...conv.turnEnds.keys()].sort((a, b) => a - b),
-      turnTimings: conv.turnTimings,
-      pendingApprovals,
-      openState: String(conv.openState ?? 'open'),
-    }
-  }
-
-  // ---- popup emitters ------------------------------------------------------
-  const notifiedCompletions = new Set<string>()
-  const lastFlagFire = new Map<string, number>()
-  const seenApprovals = new Set<string>()
-
-  const notifyCompletion = (sessionId: string, displayTitle: string, turn: number | undefined, durationMs: number | undefined): void => {
-    if (!currentSettings.completionEnabled) {
-      record('completion skipped: completionEnabled=false')
+  let tracked: Map<string, TrackedSession> | undefined
+  const reconcile = (): void => {
+    let rows: Map<string, SessionRow>
+    try {
+      rows = listRows()
+    } catch (error) {
+      console.error('[dsh-reminder] session list read failed:', error)
       return
     }
-    let key: string
-    if (turn !== undefined) {
-      // 当前会话：按 (会话, 回合) 永久去重
-      key = sessionId + '#turn' + String(turn)
-      if (notifiedCompletions.has(key)) return
-      notifiedCompletions.add(key)
-    } else {
-      // 后台会话兜底：时间窗去重（双通道同刻触发只弹一次；新周期可再弹）
-      const now = Date.now()
-      const last = lastFlagFire.get(sessionId) ?? 0
-      if (now - last < FLAG_DEDUPE_WINDOW_MS) return
-      lastFlagFire.set(sessionId, now)
-      key = sessionId + '#flag:' + String(now)
-    }
-    const body = durationMs === undefined ? displayTitle : displayTitle + ' · ' + formatDuration(durationMs)
-    const shown = popupNotify('任务完成', {
-      tag: key,
-      body,
-      sessionId,
-      durationMs: popupDurationMs(currentSettings.completionDuration),
-      icon: ICON_COMPLETION,
-      onOpen: (id) => { sessions.open(asSessionId(id)) },
-    })
-    record('completion popup ' + (shown ? 'SHOWN: ' : 'BLOCKED (permission=' + notifyState() + '): ') + key)
-  }
-
-  const notifyApprovals = (sessionId: string, displayTitle: string, waits: PendingApprovalView[]): void => {
-    if (!currentSettings.approvalEnabled) return
-    for (const wait of waits) {
-      const key = sessionId + ':' + wait.approvalId
-      if (seenApprovals.has(key)) continue
-      seenApprovals.add(key)
-      const body = wait.toolName !== '' ? wait.toolName : displayTitle
-      const shown = popupNotify('等待你的许可', {
-        tag: key,
-        body,
-        sessionId,
-        durationMs: popupDurationMs(currentSettings.completionDuration),
-        icon: ICON_APPROVAL,
-        onOpen: (id) => { sessions.open(asSessionId(id)) },
+    const now = Date.now()
+    const diff = diffSessions(tracked, rows, now)
+    tracked = diff.state
+    const current = settings.getSnapshot().value
+    for (const hit of diff.completions) {
+      if (!current.completionEnabled) { record('completion skipped (switched off): ' + hit.sessionId); continue }
+      const body = hit.durationMs === undefined ? hit.displayTitle : hit.displayTitle + ' · ' + formatDuration(hit.durationMs)
+      const tag = hit.sessionId + '#done:' + String(now)
+      const shown = popupNotify(uiIsChinese() ? '任务完成' : 'Task complete', {
+        tag, body, sessionId: hit.sessionId,
+        durationMs: popupDurationMs(current.completionDuration),
+        icon: ICON_COMPLETION,
+        onOpen: open,
       })
-      record('approval popup ' + (shown ? 'SHOWN: ' : 'BLOCKED (permission=' + notifyState() + '): ') + key + ' body=' + body)
+      record('completion popup ' + (shown ? 'SHOWN: ' : 'BLOCKED (permission=' + notifyState() + '): ') + tag)
+    }
+    for (const hit of diff.interactions) {
+      if (!current.approvalEnabled) { record('interaction skipped (switched off): ' + hit.sessionId); continue }
+      const tag = hit.sessionId + '#wait:' + hit.pendingId
+      const zhTitle = hit.kind === 'approval' ? '等待你的许可' : '等待你的回复'
+      const enTitle = hit.kind === 'approval' ? 'Waiting for your approval' : 'Waiting for your answer'
+      const shown = popupNotify(uiIsChinese() ? zhTitle : enTitle, {
+        tag, body: hit.displayTitle, sessionId: hit.sessionId,
+        durationMs: popupDurationMs(current.completionDuration),
+        icon: ICON_APPROVAL,
+        onOpen: open,
+      })
+      record('interaction popup ' + (shown ? 'SHOWN: ' : 'BLOCKED (permission=' + notifyState() + '): ') + tag)
     }
   }
 
-  // ---- staged (current) conversation tracking ------------------------------
-  let prevCompletedFlags: Map<string, boolean> | undefined
-  let prevRunningFlags: Map<string, boolean> | undefined
-  let prevStaged: StagedConversationView | undefined
-  let stagedSessionId: string | undefined
-  let stagedDispose: (() => void) | undefined
-
-  const detachStaged = (): void => {
-    stagedDispose?.()
-    stagedDispose = undefined
-    stagedSessionId = undefined
-    prevStaged = undefined
+  const list = sessions?.list
+  if (typeof list?.subscribe === 'function' && typeof list?.getSnapshot === 'function') {
+    ctx.effect(() => list.subscribe(reconcile), 'dsh-reminder: session list')
+    reconcile()
+  } else {
+    record('session list unavailable on this host: reminders are off')
   }
 
-  const attachStaged = (sessionId: string | undefined): void => {
-    detachStaged()
-    if (sessionId === undefined) return
-    const binding = sessions.binding(asSessionId(sessionId))
-    const session = binding?.session
-    if (session === undefined) return
-    stagedSessionId = sessionId
-    // 切回会话时窗口异步重建：openState='loading' 期间到达的历史回合只进基线，
-    // 不弹通知（否则会把离开期间的旧回合当成新完成补弹）。
-    let baselinePending = true
-    prevStaged = stagedView(sessionId)
-    if (prevStaged !== undefined && prevStaged.openState !== 'loading') baselinePending = false
-    stagedDispose = session.subscribe(() => {
-      const view = stagedView(sessionId)
-      if (view === undefined) return
-      if (baselinePending) {
-        prevStaged = view
-        if (view.openState !== 'loading') baselinePending = false
-        return
-      }
-      const diff = diffStagedConversation(prevStaged, view)
-      prevStaged = view
-      const hit = diff.completedTurn
-      if (hit === undefined) return
-      const turn = hit.turn
-      const startTime = hit.startTime
-      const endTime = hit.endTime
-      const row = sessions.list.getSnapshot().byId[asSessionId(sessionId)]
-      const durationMs = endTime !== undefined && startTime !== undefined ? Math.max(0, endTime - startTime) : undefined
-      notifyCompletion(sessionId, row?.displayTitle ?? sessionId, turn, durationMs)
-    })
-  }
-
-  // ---- session list reconciliation -----------------------------------------
-  const applyList = (): void => {
-    const snap = sessions.list.getSnapshot()
-    const rows = listRows()
-    const current = snap.current === undefined ? undefined : String(snap.current)
-
-    // 后台会话完成：平台 completed 标记 + running→idle 兜底双通道。
-    // 同一去重键（sessionId#flag），任一通道先到即弹，另一通道自动跳过。
-    const flagDiff = diffCompletedFlags(prevCompletedFlags, rows)
-    prevCompletedFlags = new Map([...rows].map(([id, row]) => [id, row.completed === true]))
-    const idleDiff = diffRunningIdle(prevRunningFlags, rows, current)
-    prevRunningFlags = new Map([...rows].map(([id, row]) => [id, row.running === true]))
-    for (const hit of [...flagDiff.additions, ...idleDiff.additions]) {
-      notifyCompletion(hit.sessionId, hit.displayTitle, undefined, undefined)
+  // Optional: hosts without uiSession simply never run this callback.
+  if (typeof ctx.inject === 'function') {
+    try {
+      ctx.inject(['uiSession'], (statusCtx: any) => {
+        const source = statusCtx.uiSession?.sessionStatus
+        if (typeof source?.getSnapshot !== 'function' || typeof source?.subscribe !== 'function') return
+        statusSource = source
+        reconcile()
+        const dispose = source.subscribe(reconcile)
+        statusCtx.effect(() => () => {
+          dispose()
+          if (statusSource === source) statusSource = undefined
+        }, 'dsh-reminder: session status')
+      })
+    } catch (error) {
+      console.error('[dsh-reminder] session status source unavailable:', error)
     }
-
-    // Approvals: notify each NEW approval id (edge-based, remembered forever).
-    for (const [id, row] of rows) {
-      if (row.pendingInteraction !== 'approval') continue
-      let waits = approvalWaitsOf(id)
-      if (waits.length === 0) waits = [{ approvalId: FALLBACK_APPROVAL_ID, toolName: '', reason: undefined }]
-      notifyApprovals(id, row.displayTitle, waits)
-    }
-
-    if (current !== stagedSessionId) attachStaged(current)
   }
-  ctx.effect(() => sessions.list.subscribe(applyList), 'dsh-reminder: session list')
-  applyList()
 
-  // Reconnect: bindings die with the generation; re-attach after the next list pull.
-  ctx.on('connection/reset', () => {
-    detachStaged()
-    void loadSettings()
-    const current = sessions.list.getSnapshot().current
-    attachStaged(current === undefined ? undefined : String(current))
-  })
-
-  // ---- settings section -----------------------------------------------------
+  // ---- settings page ----------------------------------------------------------
   ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
     id: 'reminder',
     order: 60,
-    label: () => '提醒',
+    label: () => (uiIsChinese() ? zh.nav : en.nav),
     locale: NS,
     inject: (): ReminderSectionInjected => ({
-      hooks: { settings: settingsStore },
-      // The section hands each field its correctly-typed value; the cast
-      // narrows to the wire's discriminated union.
-      update: async (field, value) => {
-        await updateSettings({ field, value } as unknown as ReminderSettingsUpdate)
-      },
+      hooks: { settings },
+      update: async (field, value) => { settings.update(field, value) },
     }),
   }, ReminderSection))
 }

@@ -6,8 +6,8 @@
  * (/plugins/dsh-reminder/client.js), so the client half is one CJS bundle
  * wrapped in the ModuleLoader factory handshake; @deepseek-ai/dsh-* and
  * react stay external (the bundle layers and the app's module system
- * provide them). The host half is plain ESM for Node, externalizing
- * @deepseek-ai/* plus cordis while bundling schemastery.
+ * provide them). The host half is plain ESM for Node. No source maps are
+ * written: the package ships only the two bundles.
  *
  * Tooling: the esbuild JS API is preferred. When the JS API cannot spawn
  * its platform binary (e.g. a sandboxed runner that forbids piped child
@@ -45,7 +45,7 @@ const jobs = [
   { entryPoints: ['src/contract.ts'], outfile: 'lib-testing/contract.cjs', platform: 'node', format: 'cjs', target: ['node22'] },
 ]
 
-const common = ['--bundle', '--sourcemap', '--log-level=info']
+const common = ['--bundle', '--log-level=info']
 
 const runWithBinary = (args) => {
   execFileSync(localBinary, args, { stdio: 'inherit' })
@@ -55,7 +55,6 @@ const runWithApi = async (esbuild, job) => {
   await esbuild.build({
     ...job,
     bundle: true,
-    sourcemap: true,
     logLevel: 'info',
   })
 }

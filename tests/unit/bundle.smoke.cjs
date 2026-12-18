@@ -37,7 +37,7 @@ test('client bundle materializes under the ModuleLoader handshake', () => {
   const exports = handoff.factory(requireStub)
   assert.equal(typeof exports.apply, 'function', 'client exports apply()')
   // 客户端 bundle 不导出 name（身份由 dsh.plugin.json / 握手 id 提供）
-  assert.deepEqual(exports.inject, ['sessions', 'connection', 'remote', 'slots', 'locale'])
+  assert.deepEqual(exports.inject, ['sessions', 'slots', 'locale'])
 
   for (const spec of specs) {
     assert.match(
@@ -46,19 +46,14 @@ test('client bundle materializes under the ModuleLoader handshake', () => {
       'unexpected external require: ' + spec,
     )
   }
-  const runtimeSpecs = specs.filter((spec) => spec.startsWith('@deepseek-ai/'))
-  for (const spec of runtimeSpecs) {
-    assert.match(
-      spec,
-      /^@deepseek-ai\/(dsh-client-runtime|dsh-client-ui-slots|dsh-client-ui-settings|dsh-client-locale|dsh-client-connection|dsh-api-remotes)\//,
-      'runtime require outside the declared inject list: ' + spec,
-    )
-  }
+  // Since 0.2.0 the client bundle must not require any host package at
+  // runtime: a renamed or removed host package would stop the plugin loading.
+  assert.deepEqual(specs.filter((spec) => spec.startsWith('@deepseek-ai/')), [], 'no runtime require of host packages')
 })
 
-test('host bundle parses and keeps the settings import external', () => {
+test('host bundle imports no host package', () => {
   const file = path.join(__dirname, '..', '..', 'lib', 'index.js')
   const code = fs.readFileSync(file, 'utf8')
-  assert.match(code, /from "@deepseek-ai\/dsh-settings"/, 'settings import stays external')
+  assert.doesNotMatch(code, /from ["']@deepseek-ai\//, 'host half must not import host packages')
   assert.match(code, /export \{[\s\S]*\bname\b[\s\S]*\}/, 'host exports name')
 })

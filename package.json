@@ -1,8 +1,13 @@
 {
   "name": "dsh-reminder",
-  "description": "Bottom-right reminder cards for the DeepSeek Harness web GUI: an amber persistent card when an approval waits for you, a green self-dismissing card when a task completes",
-  "version": "0.1.0",
+  "description": "Desktop reminders for the DeepSeek Harness web GUI: a notification when a task completes or a conversation waits for you",
+  "version": "0.2.0",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Aisland-SJL/dsh-reminder.git"
+  },
+  "homepage": "https://github.com/Aisland-SJL/dsh-reminder#readme",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -23,88 +28,46 @@
     "client": {
       "platform": "web",
       "inject": [
-        "@deepseek-ai/dsh-client-runtime",
         "@deepseek-ai/dsh-client-ui-slots",
         "@deepseek-ai/dsh-client-locale"
       ]
     }
   },
   "files": [
-    "lib",
+    "lib/index.js",
+    "lib/client.js",
+    "lib/types",
     "cordis.patch.yml",
     "dsh.plugin.json",
     "README.md",
+    "README.zh.md",
     "LICENSE",
-    "assets",
-    "README.zh.md"
+    "assets"
   ],
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "node node_modules/typescript/lib/tsc.js --noEmit",
     "test": "node tests/unit/controller.test.cjs && node tests/unit/bundle.smoke.cjs && node tests/unit/client-wiring.test.cjs",
-    "check": "npm run typecheck && npm run build && npm test"
+    "check": "npm run typecheck && npm run build && npm test",
+    "pack": "npm run check && node pack.mjs"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1-rc.1",
-    "@deepseek-ai/dsh-settings": "*",
-    "@deepseek-ai/dsh-client-runtime": "*",
-    "@deepseek-ai/dsh-client-ui-slots": "*",
-    "@deepseek-ai/dsh-client-ui-settings": "*",
-    "@deepseek-ai/dsh-client-locale": "*",
-    "@deepseek-ai/dsh-client-connection": "*",
-    "@deepseek-ai/dsh-api-remotes": "*",
     "react": "^18.2.0",
-    "react-dom": "^18.2.0",
-    "@deepseek-ai/dsh-typert-protocol": "*",
-    "@deepseek-ai/dsh-typert-registry": "*"
+    "react-dom": "^18.2.0"
   },
   "peerDependenciesMeta": {
-    "@deepseek-ai/cordis": {
-      "optional": true
-    },
-    "@deepseek-ai/dsh-settings": {
-      "optional": true
-    },
-    "@deepseek-ai/dsh-client-runtime": {
-      "optional": true
-    },
-    "@deepseek-ai/dsh-client-ui-slots": {
-      "optional": true
-    },
-    "@deepseek-ai/dsh-client-ui-settings": {
-      "optional": true
-    },
-    "@deepseek-ai/dsh-client-locale": {
-      "optional": true
-    },
-    "@deepseek-ai/dsh-client-connection": {
-      "optional": true
-    },
-    "@deepseek-ai/dsh-api-remotes": {
-      "optional": true
-    },
     "react": {
       "optional": true
     },
     "react-dom": {
       "optional": true
-    },
-    "@deepseek-ai/dsh-typert-protocol": {
-      "optional": true
-    },
-    "@deepseek-ai/dsh-typert-registry": {
-      "optional": true
     }
   },
   "devDependencies": {
-    "@deepseek-ai/schemastery": "*",
     "@types/node": "^24.0.0",
     "@types/react": "^18.2.0",
     "@types/react-dom": "^18.2.0",
     "esbuild": "^0.25.0",
     "typescript": "^6.0.3"
-  },
-  "dependencies": {
-    "zod": "^4.4.3"
   }
 }

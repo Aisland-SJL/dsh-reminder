@@ -1,13 +1,13 @@
 /**
- * Client wiring integration test (notification edition): boots the REAL
- * client bundle apply() in Node against a fake ctx/sessions runtime with a
- * fake Notification, driving the cross-window popup logic end-to-end:
- *   foreground -> NO popup (either kind)
- *   background + turn completes -> 「任务完成」 popup with duration
- *   background + approval arrives -> 「等待你的许可」 popup with toolName
- *   dedupe: same approval id / same turn never pops twice
- *   click -> focuses window and opens the session
- *   settings gate: approvalEnabled=false suppresses approval popups
+ * Client wiring integration test: boots the REAL client bundle apply() in
+ * Node against a fake ctx / session list with a fake Notification and
+ * localStorage, and drives the reminder logic end to end:
+ *   run ends               -> 「任务完成」 popup with the measured duration
+ *   session starts waiting -> 「等待你的许可」/「等待你的回复」 popup, once per wait
+ *   click                  -> focuses the window and opens the session
+ *   switches               -> stored in localStorage, honoured immediately
+ *   both host shapes       -> old list rows, and the newer session-status source
+ *   no host packages       -> the bundle factory is given an empty require
  */
 'use strict'
 const { test } = require('node:test')
@@ -17,27 +17,22 @@ const path = require('node:path')
 const vm = require('node:vm')
 
 const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const flush = () => settle(20)
 
-function createSnapshotStore(initial) {
+function createStore(initial) {
   let snapshot = initial
   const listeners = new Set()
   return {
     getSnapshot: () => snapshot,
-    subscribe: (fn) => {
-      listeners.add(fn)
-      return () => listeners.delete(fn)
-    },
-    set: (next) => {
-      snapshot = next
-      for (const fn of [...listeners]) fn()
-    },
+    subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn) },
+    set: (next) => { snapshot = next; for (const fn of [...listeners]) fn() },
   }
 }
 
 // ---- fake browser environment ---------------------------------------------
-let focusState = true // true = DSH window foreground
 let windowFocused = 0
 const notificationInstances = []
+const storage = new Map()
 
 class FakeNotification {
   static permission = 'granted'
@@ -45,18 +40,16 @@ class FakeNotification {
   constructor(title, options) {
     this.title = title
     this.options = options
-    this.closed = false
     notificationInstances.push(this)
   }
-  close() {
-    this.closed = true
-  }
+  close() {}
 }
 
 global.Notification = FakeNotification
 global.document = {
+  documentElement: { lang: 'zh-CN' },
   visibilityState: 'visible',
-  hasFocus: () => focusState,
+  hasFocus: () => false,
   addEventListener: () => undefined,
   removeEventListener: () => undefined,
   getElementById: () => null,
@@ -67,11 +60,14 @@ global.window = {
   addEventListener: () => undefined,
   removeEventListener: () => undefined,
   focus: () => { windowFocused += 1 },
+  localStorage: {
+    getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+    setItem: (key, value) => { storage.set(key, String(value)) },
+  },
 }
 
 function loadBundle() {
-  const file = path.join(__dirname, '..', '..', 'lib', 'client.js')
-  const code = fs.readFileSync(file, 'utf8')
+  const code = fs.readFileSync(path.join(__dirname, '..', '..', 'lib', 'client.js'), 'utf8')
   let handoff
   global.window.__ModuleLoader__ = { load: (h) => { handoff = h } }
   try {
@@ -80,305 +76,174 @@ function loadBundle() {
     delete global.window.__ModuleLoader__
   }
   assert.ok(handoff, 'bundle handshake registered')
+  // No host package is provided on purpose: the bundle must not need one.
   return handoff.factory((spec) => {
-    if (spec === '@deepseek-ai/dsh-client-runtime/client') return { createSnapshotStore }
+    if (spec.startsWith('@deepseek-ai/')) throw new Error('unexpected host package require: ' + spec)
     return {}
   })
 }
 
-function conversation(sessionId, overrides) {
-  return {
-    sessionId,
-    running: false,
-    lastAgentError: null,
-    turnEnds: new Map(),
-    turnTimings: new Map(),
-    pending: [],
-    openState: 'open',
-    ...overrides,
-  }
-}
-
-function buildRuntime() {
-  const convStores = new Map()
-  const sessionsList = createSnapshotStore({
-    ids: ['s1'],
-    byId: {
-      s1: { id: 's1', displayTitle: 'Alpha', running: false, pendingInteraction: undefined, completed: undefined },
-    },
-    current: 's1',
+function buildHarness(options = {}) {
+  storage.clear()
+  notificationInstances.length = 0
+  windowFocused = 0
+  const list = createStore({
+    byId: { s1: { id: 's1', displayTitle: 'Alpha', running: false } },
+    ...(options.newHost ? { phase: 'ready' } : { ids: ['s1'], current: 's1' }),
   })
+  const status = createStore(new Map())
   const opened = []
-  const sessions = {
-    list: {
-      getSnapshot: () => sessionsList.getSnapshot(),
-      subscribe: (fn) => sessionsList.subscribe(fn),
-    },
-    binding: (id) => {
-      let store = convStores.get(id)
-      if (store === undefined) {
-        store = createSnapshotStore(conversation(id))
-        convStores.set(id, store)
-      }
-      return {
-        session: {
-          getSnapshot: () => store.getSnapshot(),
-          subscribe: (fn) => store.subscribe(fn),
-        },
-      }
-    },
-    open: (id) => {
-      opened.push(id)
-    },
-  }
-  return { sessions, sessionsList, convStores, opened }
-}
-
-function buildHarness() {
-  const { sessions, sessionsList, convStores, opened } = buildRuntime()
-  const resetHandlers = []
-  let settingsValue = {
-    approvalEnabled: true,
-    completionEnabled: true,
-    completionDuration: 8,
-    approvalClosable: true,
-    maxStack: 5,
-    failureEnabled: false,
-  }
-  const remoteFace = {
-    getSettings: async () => ({ ok: true, value: settingsValue }),
-    updateSettings: async (update) => {
-      settingsValue = { ...settingsValue, [update.field]: update.value }
-      return { ok: true, value: settingsValue }
-    },
-  }
+  const registered = []
+  const sessions = { list, open: (id) => { opened.push('sessions:' + id) } }
+  const services = { sessions }
+  if (options.newHost) services.uiWorkspace = { openSession: (id) => { opened.push('ui:' + id) } }
   const ctx = {
-    get: (name) => (name === 'sessions' ? sessions : undefined),
-    effect: (fn) => {
-      fn()
-    },
-    on: (name, handler) => {
-      if (name === 'connection/reset') resetHandlers.push(handler)
-      return () => undefined
-    },
-    locale: { register: () => undefined, bind: () => (key) => key },
-    remote: { $mount: async () => async () => undefined },
-    reflect: { get: (name) => (name === 'remote.reminder' ? remoteFace : undefined) },
-    slots: { inject: () => undefined, register: () => undefined },
+    get: (name) => services[name],
+    effect: (fn) => { fn() },
+    locale: { register: () => undefined },
+    slots: { inject: (_name, fn) => { fn() }, register: (spec, component) => { registered.push({ spec, component }) } },
   }
-  return {
-    ctx, sessions, sessionsList, convStores, opened,
-    setSettings(value) { settingsValue = value },
-    async reloadSettings() {
-      for (const handler of resetHandlers) handler()
-      await settle(10)
-    },
+  if (options.newHost) {
+    ctx.inject = (names, callback) => {
+      assert.deepEqual(names, ['uiSession'])
+      callback({ uiSession: { sessionStatus: status }, effect: (fn) => { fn() } })
+    }
   }
+  const setRow = (id, patch) => {
+    const snap = list.getSnapshot()
+    list.set({ ...snap, byId: { ...snap.byId, [id]: { id, displayTitle: id, running: false, ...snap.byId[id], ...patch } } })
+  }
+  const setStatus = (id, value) => {
+    const next = new Map(status.getSnapshot())
+    next.set(id, value)
+    status.set(next)
+  }
+  return { ctx, list, setRow, setStatus, opened, registered }
 }
 
-const flush = () => settle(30)
-
-test('wiring: every turn completion pops regardless of focus', async () => {
-  notificationInstances.length = 0
-  focusState = true
-  const exports = loadBundle()
+test('wiring: a finished run pops 「任务完成」 once, with duration, and click opens the session', async () => {
   const harness = buildHarness()
-  // 预置基线：apply 前已有 turn 2（不弹）
-  harness.sessions.binding('s1')
-  harness.convStores.get('s1').set(conversation('s1', { running: true, turnEnds: new Map([[2, 10]]) }))
-  exports.apply(harness.ctx)
+  loadBundle().apply(harness.ctx)
   await flush()
-
-  // 回合结束：任何焦点状态下都弹（用户定稿：前台也弹）
-  harness.convStores.get('s1').set(conversation('s1', { running: true, turnEnds: new Map([[2, 10], [3, 11]]) }))
+  harness.setRow('s1', { running: true })
+  await settle(1100)
+  harness.setRow('s1', { running: false })
   await flush()
-  assert.equal(notificationInstances.length, 1, 'completion pops even in foreground')
-  assert.equal(notificationInstances[0].title, '任务完成')
-})
-
-test('wiring: background completion pops 「任务完成」 with duration, once per turn', async () => {
-  notificationInstances.length = 0
-  focusState = false
-  const exports = loadBundle()
-  const harness = buildHarness()
-  // 预置基线：apply 前会话已有 turn 2 结束（不弹）
-  harness.sessions.binding('s1')
-  harness.convStores.get('s1').set(conversation('s1', {
-    running: true,
-    turnEnds: new Map([[2, 10]]),
-    turnTimings: new Map([[2, { startTime: 1000, endTime: 3200 }]]),
-  }))
-  exports.apply(harness.ctx)
-  await flush()
-  harness.convStores.get('s1').set(conversation('s1', {
-    running: true,
-    turnEnds: new Map([[2, 10], [3, 11]]),
-    turnTimings: new Map([[2, { startTime: 1000, endTime: 3200 }], [3, { startTime: 4000, endTime: 8400 }]]),
-  }))
-  await flush()
-  assert.equal(notificationInstances.length, 1, 'background: one completion popup')
+  assert.equal(notificationInstances.length, 1)
   const popup = notificationInstances[0]
   assert.equal(popup.title, '任务完成')
-  assert.match(popup.options.body, /Alpha/)
-  assert.match(popup.options.body, /4s/)
+  assert.match(popup.options.body, /^Alpha · \d+s$/)
   assert.equal(popup.options.silent, true)
   assert.equal(popup.options.actions, undefined, 'no actions: Chrome page notifications reject them')
-
-  // 同一回合不重复弹
-  harness.convStores.get('s1').set(conversation('s1', {
-    running: true,
-    turnEnds: new Map([[2, 10], [3, 11]]),
-    turnTimings: new Map([[2, { startTime: 1000, endTime: 3200 }], [3, { startTime: 4000, endTime: 8400 }]]),
-  }))
+  harness.setRow('s1', { running: false })
   await flush()
-  assert.equal(notificationInstances.length, 1, 'dedupe: same turn does not pop twice')
-})
-
-test('wiring: background approval pops 「等待你的许可」, dedupes by id, click opens session', async () => {
-  notificationInstances.length = 0
-  focusState = false
-  const exports = loadBundle()
-  const harness = buildHarness()
-  exports.apply(harness.ctx)
-  await flush()
-
-  harness.convStores.get('s1').set(conversation('s1', {
-    running: true,
-    pending: [{ kind: 'approval', payload: { approvalId: 'a1', toolName: 'bash' } }],
-  }))
-  const snap = harness.sessionsList.getSnapshot()
-  harness.sessionsList.set({
-    ...snap,
-    byId: { ...snap.byId, s1: { ...snap.byId.s1, pendingInteraction: 'approval' } },
-  })
-  await flush()
-  assert.equal(notificationInstances.length, 1, 'one approval popup')
-  assert.equal(notificationInstances[0].title, '等待你的许可')
-  assert.match(notificationInstances[0].options.body, /bash/)
-
-  // 同一审批 id 不重复
-  harness.sessionsList.set({
-    ...harness.sessionsList.getSnapshot(),
-    byId: { ...harness.sessionsList.getSnapshot().byId, s1: { ...harness.sessionsList.getSnapshot().byId.s1, pendingInteraction: 'approval' } },
-  })
-  await flush()
-  assert.equal(notificationInstances.length, 1, 'dedupe: same approval id pops once')
-
-  // 点击弹窗 -> window.focus + sessions.open
-  windowFocused = 0
-  notificationInstances[0].onclick()
+  assert.equal(notificationInstances.length, 1, 'no second popup for the same run')
+  popup.onclick()
   assert.equal(windowFocused, 1, 'click focuses the DSH window')
-  assert.deepEqual(harness.opened, ['s1'], 'click opens the session')
-
-  // 新的审批 id -> 再弹
-  harness.convStores.get('s1').set(conversation('s1', {
-    running: true,
-    pending: [{ kind: 'approval', payload: { approvalId: 'a2', toolName: 'write' } }],
-  }))
-  harness.sessionsList.set({
-    ...harness.sessionsList.getSnapshot(),
-    byId: { ...harness.sessionsList.getSnapshot().byId, s1: { ...harness.sessionsList.getSnapshot().byId.s1, pendingInteraction: 'approval' } },
-  })
-  await flush()
-  assert.equal(notificationInstances.length, 2, 'new approval id pops again')
+  assert.deepEqual(harness.opened, ['sessions:s1'], 'click opens the session')
 })
 
-test('wiring: approvalEnabled=false suppresses approval popups', async () => {
-  notificationInstances.length = 0
-  focusState = false
-  const exports = loadBundle()
+test('wiring: nothing that was already running or waiting at load pops', async () => {
   const harness = buildHarness()
-  exports.apply(harness.ctx)
+  harness.setRow('s1', { running: true, pendingInteraction: 'approval' })
+  loadBundle().apply(harness.ctx)
   await flush()
-
-  harness.setSettings({
-    approvalEnabled: false,
-    completionEnabled: true,
-    completionDuration: 8,
-    approvalClosable: true,
-    maxStack: 5,
-    failureEnabled: false,
-  })
-  await harness.reloadSettings()
-
-  harness.convStores.get('s1').set(conversation('s1', {
-    running: true,
-    pending: [{ kind: 'approval', payload: { approvalId: 'a3', toolName: 'bash' } }],
-  }))
-  const snap = harness.sessionsList.getSnapshot()
-  harness.sessionsList.set({
-    ...snap,
-    byId: { ...snap.byId, s1: { ...snap.byId.s1, pendingInteraction: 'approval' } },
-  })
-  await flush()
-  assert.equal(notificationInstances.length, 0, 'gate off: no approval popup')
-})
-test('wiring: background session running→idle fires without the platform completed flag', async () => {
-  notificationInstances.length = 0
-  focusState = false
-  const exports = loadBundle()
-  const harness = buildHarness()
-  exports.apply(harness.ctx)
-  await flush()
-
-  // 列表出现第二个后台会话 s2，running=true（基线记录），随后 running→false
-  let snap = harness.sessionsList.getSnapshot()
-  harness.sessionsList.set({
-    ...snap,
-    ids: ['s1', 's2'],
-    byId: {
-      ...snap.byId,
-      s2: { id: 's2', displayTitle: 'Beta', running: true, pendingInteraction: undefined, completed: undefined },
-    },
-  })
-  snap = harness.sessionsList.getSnapshot()
-  harness.sessionsList.set({
-    ...snap,
-    byId: { ...snap.byId, s2: { ...snap.byId.s2, running: false } },
-  })
-  await flush()
-  const popup = notificationInstances.find((n) => n.options.tag.includes('s2'))
-  assert.ok(popup, 'running→idle fallback pops for the background session')
-  assert.equal(popup.title, '任务完成')
+  assert.equal(notificationInstances.length, 0)
 })
 
-test('wiring: re-attaching a session absorbs historical turns (no late popup)', async () => {
-  notificationInstances.length = 0
-  focusState = false
-  const exports = loadBundle()
+test('wiring: old hosts — a waiting session pops once per wait', async () => {
   const harness = buildHarness()
-  // 真实时序：切回会话时窗口还在重建（openState='loading'，历史尚未到达）
-  harness.sessions.binding('s1')
-  harness.convStores.get('s1').set(conversation('s1', {
-    running: false,
-    openState: 'loading',
-    turnEnds: new Map(),
-  }))
-  exports.apply(harness.ctx)
+  loadBundle().apply(harness.ctx)
   await flush()
+  harness.setRow('s1', { running: true })
+  harness.setRow('s1', { running: false, pendingInteraction: 'approval' })
+  await flush()
+  assert.equal(notificationInstances.length, 1, 'waiting is not reported as a completion')
+  assert.equal(notificationInstances[0].title, '等待你的许可')
+  assert.equal(notificationInstances[0].options.body, 'Alpha')
+  harness.setRow('s1', { pendingInteraction: 'approval' })
+  await flush()
+  assert.equal(notificationInstances.length, 1, 'same wait pops once')
+  harness.setRow('s1', { running: true, pendingInteraction: undefined })
+  harness.setRow('s1', { running: false, pendingInteraction: 'question' })
+  await flush()
+  assert.equal(notificationInstances.length, 2)
+  assert.equal(notificationInstances[1].title, '等待你的回复')
+})
 
-  // history 陆续到达（仍 loading）：全部进基线，不弹
-  harness.convStores.get('s1').set(conversation('s1', {
-    running: false,
-    openState: 'loading',
-    turnEnds: new Map([[4, 40], [5, 50]]),
-  }))
-  // 窗口 open：历史回合吸收完成，仍不弹
-  harness.convStores.get('s1').set(conversation('s1', {
-    running: false,
-    openState: 'open',
-    turnEnds: new Map([[4, 40], [5, 50]]),
-  }))
+test('wiring: new hosts — status source drives popups, sub-agent sessions are ignored', async () => {
+  const harness = buildHarness({ newHost: true })
+  harness.setRow('kid', { parentId: 's1', displayTitle: 'Kid' })
+  harness.setRow('side', { origin: 'side', displayTitle: 'Side' })
+  loadBundle().apply(harness.ctx)
   await flush()
-  assert.equal(notificationInstances.length, 0, 'historical turns are absorbed into the baseline')
+  harness.setStatus('s1', { running: true, pendingInteraction: null })
+  harness.setStatus('kid', { running: true, pendingInteraction: null })
+  harness.setStatus('side', { running: true, pendingInteraction: null })
+  harness.setStatus('kid', { running: false, pendingInteraction: null })
+  harness.setStatus('side', { running: false, pendingInteraction: null })
+  await flush()
+  assert.equal(notificationInstances.length, 0, 'sub-agent and side sessions never pop')
+  harness.setStatus('s1', { running: false, pendingInteraction: { kind: 'approval', key: 'k1' } })
+  await flush()
+  assert.equal(notificationInstances.length, 1)
+  assert.equal(notificationInstances[0].title, '等待你的许可')
+  harness.setStatus('s1', { running: true, pendingInteraction: null })
+  harness.setStatus('s1', { running: false, pendingInteraction: null, completionUnread: true })
+  await flush()
+  assert.equal(notificationInstances.length, 2)
+  assert.equal(notificationInstances[1].title, '任务完成')
+  notificationInstances[1].onclick()
+  assert.deepEqual(harness.opened, ['ui:s1'], 'click uses the host UI navigation when present')
+  harness.setStatus('s1', { running: true, pendingInteraction: null })
+  harness.setStatus('s1', { running: false, pendingInteraction: null, completionFailed: true })
+  await flush()
+  assert.equal(notificationInstances.length, 2, 'a failed run does not pop a completion')
+})
 
-  // 之后真正的新回合结束才弹
-  harness.convStores.get('s1').set(conversation('s1', {
-    running: true,
-    openState: 'open',
-    turnEnds: new Map([[4, 40], [5, 50], [6, 60]]),
-  }))
+test('wiring: switches are saved in localStorage and honoured at once', async () => {
+  const harness = buildHarness()
+  loadBundle().apply(harness.ctx)
   await flush()
-  const popup = notificationInstances.find((n) => n.options.tag.includes('#turn6'))
-  assert.ok(popup, 'new turn after the window opened pops normally')
+  assert.equal(harness.registered.length, 1, 'settings page registered')
+  const { spec } = harness.registered[0]
+  assert.equal(spec.name, 'settings.section')
+  const injected = spec.inject()
+  assert.equal(injected.hooks.settings.getSnapshot().value.completionEnabled, true)
+  await injected.update('completionEnabled', false)
+  await injected.update('approvalEnabled', false)
+  assert.equal(JSON.parse(storage.get('dsh.reminder.settings.v1')).completionEnabled, false)
+  harness.setRow('s1', { running: true })
+  harness.setRow('s1', { running: false })
+  harness.setRow('s1', { pendingInteraction: 'approval' })
+  await flush()
+  assert.equal(notificationInstances.length, 0, 'both switches off: nothing pops')
+})
+
+test('wiring: saved switches are read back on the next load', async () => {
+  const harness = buildHarness()
+  storage.set('dsh.reminder.settings.v1', JSON.stringify({ completionEnabled: false }))
+  loadBundle().apply(harness.ctx)
+  await flush()
+  harness.setRow('s1', { running: true })
+  harness.setRow('s1', { running: false })
+  await flush()
+  assert.equal(notificationInstances.length, 0)
+})
+
+test('wiring: popup titles follow the page language', async () => {
+  const harness = buildHarness()
+  global.document.documentElement.lang = 'en'
+  try {
+    loadBundle().apply(harness.ctx)
+    await flush()
+    harness.setRow('s1', { running: true })
+    harness.setRow('s1', { running: false })
+    harness.setRow('s1', { pendingInteraction: 'question' })
+    await flush()
+    assert.deepEqual(notificationInstances.map((n) => n.title), ['Task complete', 'Waiting for your answer'])
+    assert.equal(harness.registered[0].spec.label(), 'Reminders')
+  } finally {
+    global.document.documentElement.lang = 'zh-CN'
+  }
 })
