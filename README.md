@@ -32,7 +32,11 @@
 
 ## 🚀 Quick start
 
-1. **Install**: `dsh plugin --profile web add <dsh-reminder>` (or `npm i dsh-reminder`), register `dsh-reminder` in the profile bundle list, restart the DSH web process
+> ⚠️ **Compatibility**: v0.1.0 was built in August 2026 for the DSH version of that time. It does **not** load on DSH 0.2.x or 0.3 (checked on 0.2.2-rc.5 and 0.3.0-rc.2).
+>
+> ⚠️ **Not on npm**: the `dsh-reminder` package on npm is a different project by another developer. Do not install this plugin with `npm i dsh-reminder`.
+
+1. **Install**: build from source (see Development below), then `dsh plugin --profile web add "<path to this folder>"`, register `dsh-reminder` in the profile bundle list, restart the DSH web process
 2. **Grant permission**: Settings → Reminders → "Enable & test notifications" → Allow — a test popup arrives instantly
 3. **Enjoy**: Switch away and work — the popups come to you
 

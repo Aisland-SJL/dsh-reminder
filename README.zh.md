@@ -32,7 +32,11 @@
 
 ## 🚀 快速开始
 
-1. **安装**：`dsh plugin --profile web add <dsh-reminder>`（或 `npm i dsh-reminder`），把 `dsh-reminder` 加进 profile 的 bundle 组合，重启 DSH web 进程
+> ⚠️ **兼容性**：v0.1.0 是 2026 年 8 月按当时的 DSH 版本做的，在 DSH 0.2.x 和 0.3 上**无法加载**（已在 0.2.2-rc.5 和 0.3.0-rc.2 上确认）。
+>
+> ⚠️ **不在 npm 上**：npm 上的 `dsh-reminder` 是另一位开发者的项目，不是本插件。请不要用 `npm i dsh-reminder` 安装。
+
+1. **安装**：先从源码构建（见下方「开发」），再运行 `dsh plugin --profile web add "<本仓库文件夹路径>"`，把 `dsh-reminder` 加进 profile 的 bundle 组合，重启 DSH web 进程
 2. **开权限**：设置 → 提醒 →「开启并测试通知」→ 浏览器弹窗选允许，立即收到一条测试通知
 3. **坐等提醒**：切到别的窗口干活，任务完成或需要许可时右下角见
 
